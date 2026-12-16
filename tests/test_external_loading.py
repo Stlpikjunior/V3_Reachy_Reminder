@@ -177,6 +177,7 @@ def test_tool_registry_reloads_when_profile_changes(monkeypatch: pytest.MonkeyPa
     initial_tool_names = {spec["name"] for spec in core_tools_mod.get_tool_specs()}
     assert "sweep_look" in initial_tool_names
     assert "camera" in initial_tool_names
+    assert "manage_medications" in initial_tool_names
 
     monkeypatch.setattr(config_mod.config, "REACHY_MINI_CUSTOM_PROFILE", "mars_rover")
 
@@ -184,6 +185,7 @@ def test_tool_registry_reloads_when_profile_changes(monkeypatch: pytest.MonkeyPa
     assert "camera" in reloaded_tool_names
     assert "move_head" in reloaded_tool_names
     assert "sweep_look" not in reloaded_tool_names
+    assert "manage_medications" in reloaded_tool_names
     assert "camera" in core_tools_mod.ALL_TOOLS
     assert "sweep_look" not in core_tools_mod.ALL_TOOLS
 

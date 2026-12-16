@@ -222,6 +222,7 @@ Every bundled profile enables `head_tracking` by default; users can still disabl
 | `volume_control` | Read or change Reachy's speaker or microphone volume. | Core install only. Uses the daemon REST API. |
 | `robot_status` | Read one status topic: `name`, `software` (version, update available), `wifi` (IP address, network), `account` (Hugging Face sign-in), `imu` (which way the head is tilted, motion, temperature), `apps` (installed apps). | Core install only. Uses the daemon REST API. The update check and the Wi-Fi network details are wireless-version only; the IP address is reported on any robot. |
 | `get_time` | Report the current date and time for a timezone or the user's local time, or the difference between two timezones. | Core install only. Explicit timezone queries work offline. An empty timezone honors an explicit process timezone (`TZ`); otherwise, it estimates the local timezone once per session through [ipwho.is](https://ipwho.is). Lookup failure returns host time with a warning and retries after one minute. |
+| `manage_medications` | Add, list, and remove recurring medication reminders. | Available to every profile. Saves user-provided details in `medications.json` in the app instance data directory; supports daily reminders and intervals in hours, using the host's local time. |
 | `pollen_robotics_reachy_mini_search_tool__search_web` | Search the web and return a short list of results. | Preinstalled MCP Space: `pollen-robotics/reachy-mini-search-tool`. |
 | `pollen_robotics_reachy_mini_weather_tool__get_weather` | Report today's weather for a place: current conditions, high and low temperature, and rain chance. | Preinstalled MCP Space: `pollen-robotics/reachy-mini-weather-tool`. |
 | `pollen_robotics_reachy_mini_knowledge_tool__get_info` | Read the official overview, capabilities, versions, and prices for a Pollen Robotics product or the company. | Preinstalled MCP Space: `pollen-robotics/reachy-mini-knowledge-tool`. |
@@ -229,6 +230,8 @@ Every bundled profile enables `head_tracking` by default; users can still disabl
 
 > [!NOTE]
 > `remember`/`forget` facts are stored in `memory.v1.json` inside the app's instance data directory (`~/.local/share/reachy_mini_conversation_app/` by default, or the instance path used by the desktop launcher). `forget` only removes facts matched by query. To reset all remembered facts, delete this file.
+
+Medication reminders are stored separately in `medications.json` in the same instance data directory. `time_of_taking` uses 24-hour local time (`HH:MM`); `frequency` accepts `daily` or `every N hours`. Reminders are spoken only while the app has an active realtime session; a reminder more than one hour overdue is skipped, and this feature is not a dependable alarm or medication-adherence tracker. The saved medication details are user-provided and are not checked for clinical correctness.
 
 ## Creating and adding tools
 

@@ -868,6 +868,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
     async def start_up(self) -> None:
         """Start the handler with minimal retries on unexpected websocket closure."""
+        if self.deps.medication_scheduler is not None:
+            await self.deps.medication_scheduler.start(self.say)
         if config.LOCAL_VAD_ENABLED:
             try:
                 self._local_vad = await asyncio.to_thread(SileroVAD)
@@ -1635,6 +1637,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         self._session_restart_requested = False
         self._reset_listening()
         self._local_vad = None
+        if self.deps.medication_scheduler is not None:
+            await self.deps.medication_scheduler.stop()
         # Unblock the response sender worker so it can exit
         self._response_done_event.set()
 

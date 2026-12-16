@@ -166,6 +166,7 @@ def run(
     from reachy_mini_conversation_app.rfid_routes import accessory_personality_on_reader
     from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
     from reachy_mini_conversation_app.conversation_handler import ConversationHandler
+    from reachy_mini_conversation_app.medication_scheduler import MedicationScheduler
 
     if robot is None:
         try:
@@ -194,11 +195,13 @@ def run(
     app_lifecycle.wake_up_if_sleeping(robot, logger)
 
     movement_manager = MovementManager(current_robot=robot)
+    medication_scheduler = MedicationScheduler(instance_path)
 
     deps = ToolDependencies(
         reachy_mini=robot,
         movement_manager=movement_manager,
         instance_path=instance_path,
+        medication_scheduler=medication_scheduler,
         # --no-camera is a hard off; otherwise the persisted vision.* switch decides.
         camera_enabled=not args.no_camera and config.CAMERA_ENABLED,
     )

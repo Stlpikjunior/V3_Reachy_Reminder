@@ -47,10 +47,12 @@ def test_env_override_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def test_migrates_legacy_data_once(tmp_path: Path) -> None:
     """Data written in the package directory moves over on the first run."""
     legacy = _legacy(tmp_path, memory=True)
+    (legacy / "medications.json").write_text('{"version": 1, "medications": []}')
 
     resolved = resolve_instance_path(legacy)
 
     assert (resolved / "memory.v1.json").read_text() == '{"version": 1, "facts": []}'
+    assert (resolved / "medications.json").read_text() == '{"version": 1, "medications": []}'
     assert (resolved / "user_personalities" / "guide" / "profile.md").exists()
 
     assert not list(resolved.glob(".*.migrating"))

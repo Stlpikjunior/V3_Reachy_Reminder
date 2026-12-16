@@ -507,6 +507,7 @@ def refresh_runtime_config_from_env() -> None:
 # default moves out of the installed package (see `resolve_instance_path`).
 _INSTANCE_DATA_NAMES = (
     "memory.v1.json",
+    "medications.json",
     ".env",
     "startup_settings.json",
     "profile_toolsets.json",

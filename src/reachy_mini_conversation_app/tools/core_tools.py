@@ -18,6 +18,7 @@ from reachy_mini_conversation_app.mcp_client import McpToolTimeoutError, McpTool
 from reachy_mini_conversation_app.tool_spaces import build_remote_client, read_installed_tool_spaces
 from reachy_mini_conversation_app.profile_store import DEFAULT_PROFILE_NAME
 from reachy_mini_conversation_app.profile_toolsets import read_profile_tool_names, read_profile_tool_override
+from reachy_mini_conversation_app.medication_scheduler import MedicationScheduler
 from reachy_mini_conversation_app.tools.tool_constants import SystemTool
 
 
@@ -49,6 +50,7 @@ class ToolDependencies:
     blank_tag_present: bool = False  # True while a blank NFC tag is on the reader
     pending_nfc_write: "dict[str, str] | None" = None  # {"code", "personality"} waiting for a blank tag
     recently_written_codes: "set[str]" = field(default_factory=set)  # written but not yet welcomed
+    medication_scheduler: MedicationScheduler | None = None
 
 
 class ToolSpec(TypedDict):
@@ -106,6 +108,7 @@ _EXTERNAL_TOOL_MODULE_NAMESPACE = "reachy_mini_conversation_app._external_tools"
 # this flag, which is part of the registry signature so initialize_tools() rebuilds.
 ACCESSORY_PERSONALITY_TOOL_NAME = "create_accessory_personality"
 _ACCESSORY_PERSONALITY_TOOL_AVAILABLE = False
+_ALWAYS_AVAILABLE_TOOL_NAMES = ("manage_medications",)
 
 
 def set_accessory_personality_tool_available(available: bool) -> bool:
@@ -332,6 +335,7 @@ def _read_profile_tool_names(instance_path: str | Path | None) -> list[str]:
         raise RuntimeError(f"Failed to read tools for profile {profile!r}") from exc
 
     tool_names.extend(tool.value for tool in SystemTool if tool.value not in tool_names)
+    tool_names.extend(name for name in _ALWAYS_AVAILABLE_TOOL_NAMES if name not in tool_names)
 
     # Offered by default to every profile while a reader is attached, unless the
     # profile's tools were set explicitly in the Tool access panel.

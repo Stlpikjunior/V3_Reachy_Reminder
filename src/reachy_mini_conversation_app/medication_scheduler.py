@@ -9,7 +9,7 @@ import threading
 from time import monotonic
 from typing import TypeGuard
 from pathlib import Path
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, date
 from datetime import time as clock_time
 from dataclasses import dataclass
 from collections.abc import Callable, Awaitable
@@ -38,6 +38,7 @@ class Medication:
     time_of_taking: str
     frequency: str
     conditions: str
+    scheduled_date: str = ""
 
     def to_json(self) -> dict[str, str]:
         """Return the medication record using its persisted field names."""
@@ -48,6 +49,7 @@ class Medication:
             "time_of_taking": self.time_of_taking,
             "frequency": self.frequency,
             "conditions": self.conditions,
+            "scheduled_date": self.scheduled_date,
         }
 
 
@@ -68,11 +70,11 @@ def _is_json_object(value: object) -> TypeGuard[dict[str, object]]:
 
 def _normalized_frequency(value: str) -> str:
     frequency = value.strip().lower()
-    if frequency == "daily":
+    if frequency in ("daily", "once"):
         return frequency
     match = _FREQUENCY_PATTERN.fullmatch(frequency)
     if match is None:
-        raise ValueError("frequency must be 'daily' or 'every N hours'")
+        raise ValueError("frequency must be 'daily', 'once', or 'every N hours'")
     hours = int(match.group(1))
     if not 1 <= hours <= 168:
         raise ValueError("hour interval must be between 1 and 168")
@@ -87,6 +89,7 @@ def _validated_medication(
     time_of_taking: str,
     frequency: str,
     conditions: str,
+    scheduled_date: str = "",
 ) -> Medication:
     values = {
         "id_med": id_med.strip(),
@@ -106,6 +109,13 @@ def _validated_medication(
         raise ValueError("time_of_taking must be a 24-hour time in HH:MM format")
     if len(values["conditions"]) > 240:
         raise ValueError("conditions cannot exceed 240 characters")
+    if frequency.strip().lower() == "once":
+        try:
+            date.fromisoformat(scheduled_date)
+        except ValueError as exc:
+            raise ValueError("once requires scheduled_date in YYYY-MM-DD format") from exc
+    elif scheduled_date:
+        raise ValueError("scheduled_date is only valid for once reminders")
     return Medication(
         id_med=values["id_med"],
         name=values["name"],
@@ -113,6 +123,7 @@ def _validated_medication(
         time_of_taking=values["time_of_taking"],
         frequency=_normalized_frequency(values["frequency"]),
         conditions=values["conditions"],
+        scheduled_date=scheduled_date,
     )
 
 
@@ -135,6 +146,10 @@ class MedicationScheduler:
         self._task: asyncio.Task[None] | None = None
         self._speak: Callable[[str], Awaitable[None]] | None = None
         self._retry_after: dict[str, float] = {}
+        self._pending: dict[str, str] = {}
+        self._snoozes: dict[str, datetime] = {}
+        self._history: list[dict[str, str]] = []
+        self._completed_once: set[str] = set()
 
     def list_medications(self) -> list[Medication]:
         """Return saved medication reminders in ID order."""
@@ -151,6 +166,7 @@ class MedicationScheduler:
         frequency: str,
         conditions: str,
         id_med: str | None = None,
+        scheduled_date: str = "",
     ) -> Medication:
         """Save a recurring reminder using details supplied by the user."""
         medication_id = id_med.strip() if id_med else f"med_{uuid.uuid4().hex}"
@@ -161,11 +177,14 @@ class MedicationScheduler:
             time_of_taking,
             frequency,
             conditions,
+            scheduled_date,
         )
         with self._lock:
             self._load()
             if medication.id_med in self._medications:
                 raise ValueError(f"medication id '{medication.id_med}' already exists")
+            if medication.frequency == "once" and self._initial_due(medication, self._now()) < self._now().astimezone(UTC):
+                raise ValueError("one-time reminder must be in the future")
             self._medications[medication.id_med] = medication
             self._next_due_at[medication.id_med] = self._initial_due(medication, self._now())
             self._save()
@@ -179,8 +198,42 @@ class MedicationScheduler:
             if medication is not None:
                 self._next_due_at.pop(id_med, None)
                 self._retry_after.pop(id_med, None)
+                self._snoozes.pop(id_med, None)
+                self._pending.pop(id_med, None)
+                self._completed_once.discard(id_med)
                 self._save()
             return medication
+
+    def snooze_medication(self, id_med: str, minutes: int) -> dict[str, str]:
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 1440:
+            raise ValueError("snooze minutes must be between 1 and 1440")
+        with self._lock:
+            self._load()
+            if id_med not in self._pending:
+                raise ValueError("no delivered reminder is awaiting a response for this ID")
+            due = self._now().astimezone(UTC) + timedelta(minutes=minutes)
+            self._snoozes[id_med] = due
+            self._pending.pop(id_med)
+            self._history.append({"id_med": id_med, "event": "snoozed", "at": self._now().isoformat(), "minutes": str(minutes)})
+            self._save()
+            return {"status": "snoozed", "id_med": id_med, "due_at": due.isoformat()}
+
+    def confirm_medication(self, id_med: str) -> dict[str, str]:
+        with self._lock:
+            self._load()
+            if id_med not in self._pending:
+                raise ValueError("no delivered reminder is awaiting confirmation for this ID")
+            self._pending.pop(id_med)
+            self._snoozes.pop(id_med, None)
+            self._history.append({"id_med": id_med, "event": "confirmed_taken", "at": self._now().isoformat()})
+            self._save()
+            return {"status": "confirmed_taken", "id_med": id_med}
+
+    def pending_reminders(self) -> list[dict[str, str]]:
+        with self._lock:
+            self._load()
+            return [{"id_med": key, "name": self._medications[key].name, "delivered_at": value}
+                    for key, value in self._pending.items() if key in self._medications]
 
     async def start(self, speak: Callable[[str], Awaitable[None]]) -> bool:
         """Start the scheduler, returning false if its persistent store is unavailable."""
@@ -213,6 +266,8 @@ class MedicationScheduler:
     def _initial_due(self, medication: Medication, now: datetime) -> datetime:
         scheduled_time = clock_time.fromisoformat(medication.time_of_taking)
         due = datetime.combine(now.date(), scheduled_time).astimezone()
+        if medication.frequency == "once":
+            return datetime.combine(date.fromisoformat(medication.scheduled_date), scheduled_time).astimezone().astimezone(UTC)
         interval = _frequency_interval(medication.frequency)
         if interval is None:
             if due < now:
@@ -271,6 +326,7 @@ class MedicationScheduler:
             time_of_taking = raw_medication.get("time_of_taking")
             frequency = raw_medication.get("frequency")
             conditions = raw_medication.get("conditions")
+            scheduled_date = raw_medication.get("scheduled_date", "")
             if (
                 not isinstance(id_med, str)
                 or not isinstance(name, str)
@@ -278,9 +334,10 @@ class MedicationScheduler:
                 or not isinstance(time_of_taking, str)
                 or not isinstance(frequency, str)
                 or not isinstance(conditions, str)
+                or not isinstance(scheduled_date, str)
             ):
                 raise RuntimeError(f"invalid medication record fields in {self.path}")
-            medication = _validated_medication(id_med, name, dose, time_of_taking, frequency, conditions)
+            medication = _validated_medication(id_med, name, dose, time_of_taking, frequency, conditions, scheduled_date)
             if medication.id_med in medications:
                 raise RuntimeError(f"duplicate medication ID '{medication.id_med}' in {self.path}")
             medications[medication.id_med] = medication
@@ -303,11 +360,15 @@ class MedicationScheduler:
                 continue
             next_due[medication_id] = parsed_due.astimezone(UTC)
 
+        self._pending = dict(scheduler_state.get("pending", {}))
+        self._snoozes = {k: datetime.fromisoformat(v).astimezone(UTC) for k, v in scheduler_state.get("snoozes", {}).items() if k in medications}
+        self._history = list(scheduler_state.get("history", []))
+        self._completed_once = set(scheduler_state.get("completed_once", []))
         self._medications = medications
         self._next_due_at = next_due
         now = self._now()
         for medication_id, medication in medications.items():
-            if medication_id not in self._next_due_at:
+            if medication_id not in self._next_due_at and medication_id not in self._completed_once:
                 self._next_due_at[medication_id] = self._initial_due(medication, now)
         self._loaded = True
         self._save()
@@ -318,6 +379,10 @@ class MedicationScheduler:
             "version": MEDICATIONS_SCHEMA_VERSION,
             "medications": [self._medications[key].to_json() for key in sorted(self._medications)],
             "_scheduler": {
+                "pending": self._pending,
+                "completed_once": sorted(self._completed_once),
+                "snoozes": {k: v.isoformat() for k, v in self._snoozes.items()},
+                "history": self._history,
                 "next_due_at": {
                     key: self._next_due_at[key].astimezone(UTC).isoformat(timespec="seconds")
                     for key in sorted(self._next_due_at)
@@ -357,11 +422,20 @@ class MedicationScheduler:
                 if key in self._next_due_at and self._next_due_at[key] <= self._now().astimezone(UTC)
             ]
 
+        with self._lock:
+            due_items.extend((self._medications[k], v) for k, v in self._snoozes.items()
+                             if k in self._medications and v <= self._now().astimezone(UTC))
         for medication, due_at in due_items:
             now = self._now()
             if due_at < now.astimezone(UTC) - _MISSED_REMINDER_GRACE:
                 with self._lock:
-                    self._next_due_at[medication.id_med] = self._next_due_after(medication, due_at, now)
+                    if medication.id_med in self._snoozes and self._snoozes[medication.id_med] == due_at:
+                        self._snoozes.pop(medication.id_med, None)
+                    elif medication.frequency == "once":
+                        self._next_due_at.pop(medication.id_med, None)
+                        self._completed_once.add(medication.id_med)
+                    else:
+                        self._next_due_at[medication.id_med] = self._next_due_after(medication, due_at, now)
                     self._save()
                 logger.info("Skipped an overdue medication reminder for %s", medication.id_med)
                 continue
@@ -377,13 +451,21 @@ class MedicationScheduler:
 
             self._retry_after.pop(medication.id_med, None)
             with self._lock:
-                self._next_due_at[medication.id_med] = self._next_due_after(medication, due_at, self._now())
+                if medication.id_med in self._snoozes and self._snoozes[medication.id_med] == due_at:
+                    self._snoozes.pop(medication.id_med, None)
+                elif medication.frequency == "once":
+                    self._next_due_at.pop(medication.id_med, None)
+                    self._completed_once.add(medication.id_med)
+                else:
+                    self._next_due_at[medication.id_med] = self._next_due_after(medication, due_at, self._now())
+                self._pending[medication.id_med] = self._now().isoformat()
+                self._history.append({"id_med": medication.id_med, "event": "reminder_requested", "at": self._now().isoformat()})
                 self._save()
             logger.info("Delivered medication reminder %s", medication.id_med)
 
 
 def _frequency_interval(frequency: str) -> timedelta | None:
-    if frequency == "daily":
+    if frequency in ("daily", "once"):
         return None
     match = _FREQUENCY_PATTERN.fullmatch(frequency)
     if match is None:
@@ -396,5 +478,8 @@ def _reminder_prompt(medication: Medication) -> str:
     return (
         "A scheduled medication reminder is due. Briefly remind the user about their saved medication: "
         f"{medication.name}, saved dose {medication.dose}.{condition_text} Do not change or interpret these details; "
-        "ask them to follow their clinician's instructions."
+        "ask them to follow their clinician's instructions. Then ask: Have you taken it? "
+        "Do not assume it was taken. If the user confirms, use manage_medications action confirm "
+        "with this medication ID: " + medication.id_med + ". If the user asks to be reminded later, "
+        "use manage_medications action snooze with this ID and their requested number of minutes."
     )

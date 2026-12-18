@@ -19,7 +19,7 @@ from reachy_mini_conversation_app.profile_voices import read_profile_voice
 logger = logging.getLogger(__name__)
 
 DEFAULT_GREETING_PROMPT = (
-    "Start the conversation now with a brief, spontaneous greeting in character. "
+    "Start the conversation now with a brief, spontaneous greeting in character of medication reminder companion. "
     "Keep it to one sentence, invite the user in naturally, and vary the wording each time."
 )
 

@@ -1008,6 +1008,35 @@ class LocalStream:
         async def runner() -> None:
             # Capture loop for cross-thread personality actions
             loop = asyncio.get_running_loop()
+
+            async def speak_medication_reminder(text: str) -> None:
+                handler = self.handler
+
+                if not handler._is_connected():
+                    raise RuntimeError(
+                        "Cannot deliver medication reminder: "
+                        "conversation backend is disconnected"
+                    )
+
+                await handler.say(text)
+
+            medication_scheduler = (
+                self._tool_deps.medication_scheduler
+                if self._tool_deps is not None
+                else None
+            )
+
+            if medication_scheduler is not None:
+                started = await medication_scheduler.start(
+                    speak=speak_medication_reminder
+                )
+
+                if started:
+                    logger.info("Medication reminder scheduler started")
+                else:
+                    logger.error("Medication reminder scheduler failed to start")
+
+
             self._asyncio_loop = loop  # type: ignore[assignment]
             # Connect the backend first so it overlaps the warmup and audio config below.
             handler_task = asyncio.create_task(self._run_handler_startup_loop(), name="realtime-handler")
@@ -1028,7 +1057,9 @@ class LocalStream:
             except asyncio.CancelledError:
                 logger.info("Tasks cancelled during shutdown")
             finally:
-                # Ensure handler connection is closed
+                if medication_scheduler is not None:
+                    await medication_scheduler.stop()
+
                 await self.handler.shutdown()
 
         asyncio.run(runner())
